@@ -8,9 +8,31 @@ server {
   }
 }
 
+# ---------------------------------------------------------------------------
+# app.historiaclinicadigital.ar (frontend web + proxy a uploads/minio)
+# ---------------------------------------------------------------------------
 server {
-  listen 80;
   server_name app.historiaclinicadigital.ar;
+
+  location /uploads/ {
+    proxy_pass http://127.0.0.1:3000/uploads/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_redirect http://minio:9000 https://$host/minio;
+  }
+
+  location /minio/ {
+    proxy_pass http://127.0.0.1:9000/;
+    proxy_http_version 1.1;
+    proxy_set_header Host minio:9000;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+
   location / {
     proxy_pass http://127.0.0.1:8081;
     proxy_http_version 1.1;
@@ -19,13 +41,76 @@ server {
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
   }
+
+  listen [::]:443 ssl; # managed by Certbot
+  listen 443 ssl; # managed by Certbot
+  ssl_certificate /etc/letsencrypt/live/historiaclinicadigital.ar/fullchain.pem; # managed by Certbot
+  ssl_certificate_key /etc/letsencrypt/live/historiaclinicadigital.ar/privkey.pem; # managed by Certbot
+  include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+  ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
 }
 
 server {
+  if ($host = app.historiaclinicadigital.ar) {
+    return 301 https://$host$request_uri;
+  } # managed by Certbot
+
   listen 80;
+  listen [::]:80;
+  server_name app.historiaclinicadigital.ar;
+  return 404; # managed by Certbot
+}
+
+# ---------------------------------------------------------------------------
+# api.historiaclinicadigital.ar (backend API + uploads + minio público)
+# ---------------------------------------------------------------------------
+server {
+  listen 443 ssl;
+  listen [::]:443 ssl;
   server_name api.historiaclinicadigital.ar;
-  location / {
+
+  # Necesario para permitir subida de estudios médicos (imágenes/PDF).
+  # El backend (multer) admite hasta 20MB por archivo; dejamos margen.
+  client_max_body_size 25M;
+
+  ssl_certificate /etc/letsencrypt/live/historiaclinicadigital.ar/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/historiaclinicadigital.ar/privkey.pem;
+  include /etc/letsencrypt/options-ssl-nginx.conf;
+  ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+  # 1) MinIO público (bucket user-uploads)
+  location ^~ /user-uploads/ {
+    proxy_pass http://127.0.0.1:9000/user-uploads/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+  }
+
+  # 2) uploads del backend (no reescribir a /hcd/api)
+  location ^~ /uploads/ {
     proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+
+  # 3) API con prefijo
+  location ^~ /hcd/api/ {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+
+  # 4) Compatibilidad sin prefijo
+  location / {
+    proxy_pass http://127.0.0.1:3000/hcd/api/;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
